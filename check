@@ -1,0 +1,42 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+export PYTHONDONTWRITEBYTECODE=1
+python3 -B - <<'PY'
+import os
+import pathlib
+import subprocess
+import sys
+import unittest
+
+root = pathlib.Path('.')
+for directory, dirs, files in os.walk(root, followlinks=False):
+    for name in dirs + files:
+        path = pathlib.Path(directory) / name
+        if path.is_symlink():
+            raise SystemExit('symlink: ' + str(path))
+        if name == '__pycache__' or name.endswith('.pyc'):
+            raise SystemExit('bytecode: ' + str(path))
+        if path.is_file():
+            data = path.read_bytes()
+            if b'\0' in data:
+                raise SystemExit('NUL byte: ' + str(path))
+            try:
+                data.decode('utf-8')
+            except UnicodeDecodeError:
+                raise SystemExit('non-UTF-8: ' + str(path))
+    if pathlib.Path(directory) == root and '.git' in dirs:
+        dirs.remove('.git')
+
+suite = unittest.defaultTestLoader.discover('tests')
+if not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful():
+    raise SystemExit(1)
+clean = ('type 1 A\nalgorithm 15 ED25519\nlabels 3\nttl 3600\n'
+         'expiration date 20300101000000\ninception date 20200101000000\n'
+         'key-tag 1234\nsigner zone.test.\nsignature-octets 64\n')
+for module in ('rrsig_rr_check', 'rrsig_rr_check.cli'):
+    for sample, status, output in [('clean', 0, clean), ('bad', 1, clean.replace('octets 64', 'octets 63') + 'error bad-signature-length\n')]:
+        result = subprocess.run([sys.executable, '-B', '-m', module, 'samples/' + sample + '-rrsig.txt'], capture_output=True)
+        if (result.returncode, result.stdout, result.stderr) != (status, output.encode(), b''):
+            raise SystemExit('module output mismatch: ' + module + ' ' + sample)
+PY
